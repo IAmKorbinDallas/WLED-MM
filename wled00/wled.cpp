@@ -12,7 +12,7 @@
 #include "soc/rtc_cntl_reg.h"
 #endif
 
-#if defined(WLED_DEBUG) && defined(ARDUINO_ARCH_ESP32)
+#if defined(WLED_DEBUG) && defined(ARDUINO_ARCH_ESP32) && !defined(WLED_QEMU)
 #include "../tools/ESP32-Chip_info.hpp"
 #endif
 
@@ -133,7 +133,9 @@ void WLED::loop()
   handleRemote();
   #endif
   handleSerial();
+#ifndef WLED_QEMU
   handleImprovWifiScan();
+#endif
 
   #if defined(ARDUINO_ARCH_ESP32) && defined(WLEDMM_PROTECT_SERVICE)  // WLEDMM experimental: handleNotifications() calls strip.show(); handleTransitions modifies segments
   if (!suspendStripService) {
@@ -370,6 +372,7 @@ void WLED::loop()
       //DEBUG_PRINTLN(F("No PSRAM"));
 	}
     #endif
+#ifndef WLED_QEMU
     DEBUG_PRINT(F("Wifi state: "));      DEBUG_PRINTLN(WiFi.status());
 
     if (WiFi.status() != lastWifiState) {
@@ -377,6 +380,7 @@ void WLED::loop()
     }
     lastWifiState = WiFi.status();
     DEBUG_PRINT(F("State time: "));      DEBUG_PRINTLN(wifiStateChangedTime);
+#endif
     DEBUG_PRINT(F("NTP last sync: "));   DEBUG_PRINTLN(ntpLastSyncTime);
     DEBUG_PRINT(F("Client IP: "));       DEBUG_PRINTLN(Network.localIP());
     if (loops > 0) { // avoid division by zero
@@ -583,7 +587,7 @@ void WLED::setup()
   #endif
   USER_PRINT(F(", speed ")); USER_PRINT(ESP.getFlashChipSpeed()/1000000);USER_PRINTLN(F("MHz."));
   
-  #if defined(WLED_DEBUG) && defined(ARDUINO_ARCH_ESP32)
+  #if defined(WLED_DEBUG) && defined(ARDUINO_ARCH_ESP32) && !defined(WLED_QEMU)
   showRealSpeed();
   #endif
 
@@ -959,6 +963,7 @@ void WLED::initAP(bool resetAP)
   if (apBehavior == AP_BEHAVIOR_BUTTON_ONLY && !resetAP)
     return;
 
+#if !defined(WLED_QEMU) // QEMU does not support wifi AP mode
   if (resetAP) {
     WLED_SET_AP_SSID();
     strcpy_P(apPass, PSTR(WLED_AP_PASS));
@@ -991,6 +996,7 @@ void WLED::initAP(bool resetAP)
     dnsServer.start(53, "*", WiFi.softAPIP());
   }
   apActive = true;
+#endif // WLED_QEMU
 }
 
 bool WLED::initEthernet()
@@ -1071,6 +1077,58 @@ bool WLED::initEthernet()
   }
   #endif
 
+  #ifdef WLED_QEMU
+  // QEMU: Skip hardware initialization - QEMU's open_eth doesn't fully emulate MAC registers
+  // The ethernet hardware init crashes with LoadStorePIFAddrError in emac_ll_clock_enable_rmii_output
+  // espressif example on how to init open_eth:
+  // https://github.com/esp-afr-sdk/blob/release/v4.4/examples/common_components/protocol_examples_common/connect.c - look for esp_eth_mac_new_openeth()
+
+  // Don't call ETH.begin() - avoids MAC register crash
+  // But manually initialize lwIP and DHCP for QEMU
+  USER_PRINTLN(F("initC: QEMU mode - initializing network stack"));
+  tcpip_adapter_init();
+  
+  #if !defined(WLED_STATIC_IP_DEFAULT_1)
+  USER_PRINTLN(F("initC: QEMU - Starting DHCP client on ethernet interface"));
+  esp_err_t dhcp_result = tcpip_adapter_dhcpc_start(TCPIP_ADAPTER_IF_ETH);
+  if (dhcp_result == ESP_OK) {
+    USER_PRINTLN(F("initC: QEMU - DHCP client started successfully"));
+  } else {
+    USER_PRINTF("initC: QEMU - DHCP client start failed with error: %d\n", dhcp_result);
+  }
+  
+  // Give DHCP some time and check status
+  delay(2000);
+  tcpip_adapter_ip_info_t ip_info_check;
+  if (tcpip_adapter_get_ip_info(TCPIP_ADAPTER_IF_ETH, &ip_info_check) == ESP_OK) {
+    if (ip_info_check.ip.addr != 0) {
+      USER_PRINTF("initC: QEMU - Got IP address: %d.%d.%d.%d\n",
+        IP2STR(&ip_info_check.ip));
+      USER_PRINTF("initC: QEMU - Gateway: %d.%d.%d.%d\n",
+        IP2STR(&ip_info_check.gw));
+      USER_PRINTF("initC: QEMU - Netmask: %d.%d.%d.%d\n",
+        IP2STR(&ip_info_check.netmask));
+    } else {
+      USER_PRINTLN(F("initC: QEMU - No IP address assigned yet (DHCP may still be negotiating)"));
+    }
+  }
+  #else
+  // Or set static IP:
+  USER_PRINTLN(F("initC: QEMU - Configuring static IP address"));
+  tcpip_adapter_ip_info_t ip_info;
+  IP4_ADDR(&ip_info.ip, 10, 0, 2, 15);
+  IP4_ADDR(&ip_info.gw, 10, 0, 2, 2);
+  IP4_ADDR(&ip_info.netmask, 255, 255, 255, 0);
+  tcpip_adapter_set_ip_info(TCPIP_ADAPTER_IF_ETH, &ip_info);
+  USER_PRINTF("initC: QEMU - Static IP: %d.%d.%d.%d\n", IP2STR(&ip_info.ip));
+  #endif
+
+  // Network stack will still work via QEMU's user-mode networking (slirp)
+  DEBUG_PRINTLN(F("initC: QEMU mode - skipping ETH.begin() hardware initialization"));
+  successfullyConfiguredEthernet = true;
+  USER_PRINTLN(F("initC: *** Ethernet configured for QEMU (hardware init skipped) ***"));
+  return true;
+  #else
   if (!ETH.begin(
                 (uint8_t) es.eth_address,
                 (int)     es.eth_power,
@@ -1088,6 +1146,7 @@ bool WLED::initEthernet()
   }
 
   successfullyConfiguredEthernet = true;
+  #endif
   USER_PRINTLN(F("initC: *** Ethernet successfully configured! ***"));  // WLEDMM
   return true;
 #else
@@ -1108,18 +1167,26 @@ void WLED::initConnection()
   ws.onEvent(wsEvent);
   #endif
 
+#ifndef WLED_QEMU
+  // QEMU: Skip WiFi initialization - WiFi hardware not emulated
+  // The firmware crashes with LoadStorePIFAddrError when WiFi functions try to access hardware registers
   WiFi.disconnect(true);        // close old connections
 #ifdef ESP8266
   WiFi.setPhyMode(force802_3g ? WIFI_PHY_MODE_11G : WIFI_PHY_MODE_11N);
 #endif
 
+#endif
+#ifndef WLED_QEMU
   if (staticIP[0] != 0 && staticGateway[0] != 0) {
     WiFi.config(staticIP, staticGateway, staticSubnet, IPAddress(1, 1, 1, 1));
   } else {
     WiFi.config(IPAddress((uint32_t)0), IPAddress((uint32_t)0), IPAddress((uint32_t)0));
   }
+#endif
 
   lastReconnectAttempt = millis();
+
+#ifndef WLED_QEMU
 
   if (!WLED_WIFI_CONFIGURED) {
     USER_PRINTLN(F("No WiFi connection configured."));  // WLEDMM
@@ -1136,6 +1203,7 @@ void WLED::initConnection()
     }
   }
   showWelcomePage = false;
+#endif
 
   USER_PRINT(F("Connecting to "));
   USER_PRINT(clientSSID);
@@ -1153,6 +1221,7 @@ void WLED::initConnection()
   WiFi.hostname(hostname);
 #endif
 
+#ifndef WLED_QEMU
   WiFi.begin(clientSSID, clientPass);
 #ifdef ARDUINO_ARCH_ESP32
   #if defined(LOLIN_WIFI_FIX) && (defined(ARDUINO_ARCH_ESP32C3) || defined(ARDUINO_ARCH_ESP32S2) || defined(ARDUINO_ARCH_ESP32S3))
@@ -1162,6 +1231,12 @@ void WLED::initConnection()
   WiFi.setHostname(hostname);
 #else
   wifi_set_sleep_type((noWifiSleep) ? NONE_SLEEP_T : MODEM_SLEEP_T);
+#endif
+#else
+  // QEMU mode: Skip all WiFi initialization
+  DEBUG_PRINTLN(F("initConnection: QEMU mode - skipping WiFi initialization"));
+  USER_PRINTLN(F("initConnection: *** QEMU mode - WiFi disabled, using ethernet only ***"));
+  lastReconnectAttempt = millis();
 #endif
 }
 
@@ -1341,6 +1416,7 @@ void WLED::handleConnection()
   #endif
   
   byte stac = 0;
+#ifndef WLED_QEMU
   if (apActive) {
 #ifdef ESP8266
     stac = wifi_softap_get_station_num();
@@ -1361,6 +1437,7 @@ void WLED::handleConnection()
       }
     }
   }
+#endif // WLED_QEMU
   if (forceReconnect) {
     USER_PRINTLN(F("Forcing reconnect."));
     initConnection();
@@ -1396,7 +1473,9 @@ void WLED::handleConnection()
     if (Network.isEthernet()) {
      #if ESP32
      USER_PRINTLN(" via Ethernet (disabling WiFi)");
+     #ifndef WLED_QEMU
      WiFi.disconnect(true);
+     #endif
      #endif
     } else {
      USER_PRINTLN(" via WiFi");
@@ -1415,7 +1494,9 @@ void WLED::handleConnection()
     // shut down AP
     if (apBehavior != AP_BEHAVIOR_ALWAYS && apActive) {
       dnsServer.stop();
+      #ifndef WLED_QEMU
       WiFi.softAPdisconnect(true);
+      #endif
       apActive = false;
       USER_PRINTLN(F("Access point disabled (handle)."));
     }
