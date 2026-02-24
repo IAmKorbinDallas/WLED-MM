@@ -1,0 +1,19 @@
+[wokwi]
+version = 1
+# Use combined firmware image that includes bootloader, partitions, and application
+# This is the recommended approach for Wokwi to ensure proper filesystem support
+firmware = "firmware-combined.bin"
+elf = "firmware.elf"
+gdbServerPort=3333
+logLevel = "warn"  # Enable Wokwi debug logging (error, warn, info, debug, trace)
+
+# Combined firmware layout:
+#   0x1000  - bootloader
+#   0x8000  - partition table
+#   0x10000 - application
+
+[[net.forward]]
+# Forward the web server port
+from = "localhost:8080"
+to = "target:80"
+logLevel = "debug"  # Log all network traffic for debugging AsyncWebServer issues

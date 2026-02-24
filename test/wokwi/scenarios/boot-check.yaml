@@ -1,0 +1,21 @@
+# Quick Boot Check Scenario for WLED-MM
+# This scenario performs a fast validation that WLED boots without immediate crashes
+# Total runtime: ~15 seconds
+# Perfect for CI pre-flight checks
+
+name: "WLED Quick Boot Check"
+version: 1
+timeout: 15000  # 15 seconds - increased to allow for slower CI environments
+
+# Simple validation: just delay and ensure the simulator doesn't crash
+steps:
+  - name: "Wait for initial boot"
+    delay: 6s  # 6 seconds
+    
+  - name: "Verify simulator is still running"
+    delay: 6s  # 6 seconds
+    
+  - name: "Final stability check"
+    delay: 3s  # 3 seconds
+
+# If we get here without the simulator crashing, boot is successful
